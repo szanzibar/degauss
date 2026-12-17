@@ -128,6 +128,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
     configuration.width = display.width * 2
     configuration.height = display.height * 2
     configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+    configuration.capturesAudio = true
     let stream = SCStream(
       filter: SCContentFilter(display: display, excludingWindows: []), configuration: configuration, delegate: nil)
     let output = SCRecordingOutputConfiguration()
