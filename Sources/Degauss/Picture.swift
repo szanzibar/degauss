@@ -32,6 +32,9 @@ private let pinch: Float = 0.6
 private let stripes: Float = 28
 // How much a beam between two of its stripes dims.
 private let dim: Float = 0.5
+// The coil sits off the axis, so part of its field pushes every beam the same
+// way. As a share of the push at the top of the screen.
+private let uniform: Float = 0.5
 
 private let shader = """
   #include <metal_stdlib>
@@ -47,6 +50,7 @@ private let shader = """
     float pinch;
     float stripes;
     float dim;
+    float uniform;
   };
 
   vertex float4 fill(uint id [[vertex_id]]) {
@@ -74,9 +78,10 @@ private let shader = """
 
     // How far off its stripes a beam lands, 1 at the top of the screen at
     // full current: the twist moves it sideways by its height above the
-    // axis, and further towards the rim.
+    // axis, and further towards the rim. Each scanline sees the current at a
+    // different moment, so even the uniform push bands the middle.
     float2 face = float2((pixel.x / size.x - 0.5) * size.x / size.y, pixel.y / size.y - 0.5);
-    float off = field.stripes * wave * -2 * face.y * (1 + dot(face, face));
+    float off = field.stripes * wave * (field.uniform - 2 * face.y * (1 + dot(face, face)));
     // The beams are a third of the way to the next stripe apart. Less than a
     // stripe off, they still mostly land on their own.
     float3 step = off + float3(2.0 / 3, 1.0 / 3, 0);
@@ -96,6 +101,7 @@ private struct Field {
   var pinch: Float
   var stripes: Float
   var dim: Float
+  var uniform: Float
 }
 
 private let device = MTLCreateSystemDefaultDevice()!
@@ -118,7 +124,7 @@ private let textures: CVMetalTextureCache = {
 // field.
 final class Tube: NSObject, SCStreamOutput {
   private let screen: NSScreen
-  private let stream: SCStream
+  private var stream: SCStream?
   private let window: NSWindow
   private let layer = CAMetalLayer()
   private let lock = NSLock()
@@ -128,21 +134,9 @@ final class Tube: NSObject, SCStreamOutput {
   private var link: CADisplayLink?
   private var firstFrame: CheckedContinuation<Void, Never>?
 
-  init(screen: NSScreen, display: SCDisplay, excluding: [SCRunningApplication]) {
+  init(screen: NSScreen) {
     self.screen = screen
     let scale = screen.backingScaleFactor
-    let configuration = SCStreamConfiguration()
-    configuration.width = Int(screen.frame.width * scale)
-    configuration.height = Int(screen.frame.height * scale)
-    configuration.pixelFormat = kCVPixelFormatType_32BGRA
-    configuration.colorSpaceName = CGColorSpace.displayP3
-    configuration.showsCursor = false
-    configuration.minimumFrameInterval = CMTime(value: 1, timescale: 120)
-    configuration.queueDepth = 4
-    stream = SCStream(
-      filter: SCContentFilter(display: display, excludingApplications: excluding, exceptingWindows: []),
-      configuration: configuration, delegate: nil)
-
     window = NSWindow(
       contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
     window.level = .screenSaver
@@ -160,17 +154,32 @@ final class Tube: NSObject, SCStreamOutput {
     layer.framebufferOnly = true
     layer.isOpaque = false
     layer.contentsScale = scale
-    layer.drawableSize = CGSize(width: configuration.width, height: configuration.height)
+    layer.drawableSize = CGSize(width: screen.frame.width * scale, height: screen.frame.height * scale)
     let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
     view.wantsLayer = true
     view.layer = layer
     window.contentView = view
     super.init()
-    try? stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: .global(qos: .userInteractive))
   }
 
-  // Starts capturing and returns once the first picture is in.
-  func warmUp() async throws {
+  // Starts capturing this display, without `excluding`, and returns once the
+  // first picture is in.
+  func warmUp(_ content: SCShareableContent, excluding: [SCRunningApplication]) async throws {
+    let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+    guard let display = content.displays.first(where: { $0.displayID == id }) else { return }
+    let configuration = SCStreamConfiguration()
+    configuration.width = Int(layer.drawableSize.width)
+    configuration.height = Int(layer.drawableSize.height)
+    configuration.pixelFormat = kCVPixelFormatType_32BGRA
+    configuration.colorSpaceName = CGColorSpace.displayP3
+    configuration.showsCursor = false
+    configuration.minimumFrameInterval = CMTime(value: 1, timescale: 120)
+    configuration.queueDepth = 4
+    let stream = SCStream(
+      filter: SCContentFilter(display: display, excludingApplications: excluding, exceptingWindows: []),
+      configuration: configuration, delegate: nil)
+    try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: .global(qos: .userInteractive))
+    self.stream = stream
     try await stream.startCapture()
     await withCheckedContinuation { continuation in
       lock.lock()
@@ -185,6 +194,7 @@ final class Tube: NSObject, SCStreamOutput {
   }
 
   func degauss(_ cycle: Cycle, closed: Double) {
+    guard stream != nil else { return }
     self.cycle = cycle
     self.closed = closed
     window.orderFrontRegardless()
@@ -198,7 +208,7 @@ final class Tube: NSObject, SCStreamOutput {
     link?.invalidate()
     link = nil
     window.orderOut(nil)
-    stream.stopCapture { _ in }
+    stream?.stopCapture { _ in }
   }
 
   func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -242,7 +252,7 @@ final class Tube: NSObject, SCStreamOutput {
       // How far the mains moves on while the tube paints one frame.
       perFrame: Float(2 * .pi * cycle.hz / refreshHz),
       reach: 2 * reach * (1 + pinch) * Float(hypot(size.width, size.height)) / 2,
-      middle: middle, pinch: pinch, stripes: stripes, dim: dim)
+      middle: middle, pinch: pinch, stripes: stripes, dim: dim, uniform: uniform)
 
     let pass = MTLRenderPassDescriptor()
     pass.colorAttachments[0].texture = drawable.texture

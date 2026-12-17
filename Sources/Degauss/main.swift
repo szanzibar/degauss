@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import CoreMedia
 import ScreenCaptureKit
 import ServiceManagement
 
@@ -13,7 +14,7 @@ private let icon = """
   </svg>
   """
 
-final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOutputDelegate {
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let coil = NSMenuItem(title: "", action: nil, keyEquivalent: "")
   private let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
@@ -90,28 +91,52 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return
       }
       do {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        // Capture only lists an app once it has windows, and the tubes' own
+        // windows have to stay out of what they draw.
+        let tubes = NSScreen.screens.map(Tube.init)
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         let me = content.applications.filter { $0.processID == getpid() }
-        let tubes = NSScreen.screens.compactMap { screen -> Tube? in
-          let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
-          guard let display = content.displays.first(where: { $0.displayID == id }) else { return nil }
-          return Tube(screen: screen, display: display, excluding: me)
-        }
         try await withThrowingTaskGroup(of: Void.self) { group in
-          for tube in tubes { group.addTask { try await tube.warmUp() } }
+          for tube in tubes { group.addTask { try await tube.warmUp(content, excluding: me) } }
           try await group.waitForAll()
         }
+        let recording = try await record(content)
         let cycle = energize()
         let closed = ProcessInfo.processInfo.systemUptime
         hum(cycle)
         for tube in tubes { tube.degauss(cycle, closed: closed) }
         try? await Task.sleep(for: .seconds(cycle.seconds))
         for tube in tubes { tube.stop() }
+        try? await Task.sleep(for: .seconds(0.5))
+        try await recording?.stopCapture()
       } catch {
         NSLog("Degauss: \(error)")
         askForScreenRecording()
       }
     }
+  }
+
+  // `--record <folder>` films the main display, degauss included, on every
+  // press.
+  private func record(_ content: SCShareableContent) async throws -> SCStream? {
+    guard let flag = CommandLine.arguments.firstIndex(of: "--record"),
+      CommandLine.arguments.indices.contains(flag + 1),
+      let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() })
+    else { return nil }
+    let folder = URL(fileURLWithPath: CommandLine.arguments[flag + 1])
+    let configuration = SCStreamConfiguration()
+    configuration.width = display.width * 2
+    configuration.height = display.height * 2
+    configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+    let stream = SCStream(
+      filter: SCContentFilter(display: display, excludingWindows: []), configuration: configuration, delegate: nil)
+    let output = SCRecordingOutputConfiguration()
+    output.outputURL = folder.appendingPathComponent("degauss-\(Int(Date().timeIntervalSince1970)).mov")
+    output.outputFileType = .mov
+    try stream.addRecordingOutput(SCRecordingOutput(configuration: output, delegate: self))
+    try await stream.startCapture()
+    try? await Task.sleep(for: .seconds(0.3))
+    return stream
   }
 
   private func askForScreenRecording() {
