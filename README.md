@@ -25,6 +25,8 @@ Degauss lives in the menu bar. Any of these press the button:
 - Open Degauss again from Spotlight, Launchpad or Finder.
 - Degauss in its menu bar menu.
 
+Magnet Cursor in the menu turns the cursor into a magnet held to the glass. The picture twists into rainbow rings around it, and wherever it passes it magnetizes the tube. Those blotches stay after you turn the magnet off, until you degauss.
+
 The menu shows how warm the coil is and can open Degauss at login. With Reduce Motion on, you only hear it. Protected video such as Netflix shows black while it runs.
 
 ## Build
@@ -37,4 +39,4 @@ Needs only the Command Line Tools, not Xcode:
 
 This writes `build/Degauss.app` and `build/Degauss.zip`, ad hoc signed. macOS ties the Screen Recording grant to the signature, so every ad hoc rebuild asks again. Set `SIGN_IDENTITY` (and `SIGN_KEYCHAIN`) to sign with a fixed certificate and keep the grant.
 
-`open -n Degauss.app --args --record <folder>` also films the main display, sound included, on every press.
+`open -n Degauss.app --args --record <folder>` also films the main display, sound included, whenever Degauss is drawing.

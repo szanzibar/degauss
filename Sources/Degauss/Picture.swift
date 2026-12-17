@@ -19,6 +19,10 @@ import ScreenCaptureKit
 // The live screen comes in through ScreenCaptureKit, minus this app's own
 // windows, and a borderless window over each display draws it through the
 // field. The formulas and constants match Connect's degauss button.
+//
+// The cursor can also be a magnet held to the glass. Its pole twists the
+// beams around it and throws them off their stripes in rings. It magnetizes
+// the mask wherever it passes, and those blotches stay until a degauss.
 
 private let refreshHz = 75.0
 // These are picked by eye from a photo of a Trinitron and then exaggerated.
@@ -36,6 +40,16 @@ private let dim: Float = 0.5
 // The coil sits off the axis, so part of its field pushes every beam the same
 // way. As a share of the push at the top of the screen.
 private let uniform: Float = 0.5
+// How far the magnet reaches, as a share of the diagonal.
+private let magnetRadius: Float = 0.08
+// How far the magnet twists the beams around it, as a share of its reach.
+private let magnetTwist: Float = 0.35
+// How many stripes the beams are off right under the magnet.
+private let magnetStripes: Float = 8
+// How strongly the mask keeps the field the magnet held to it.
+private let remanence: Float = 0.25
+// The magnetization is smooth, so a map at an eighth of the screen is enough.
+private let mapScale = 8
 
 private let shader = """
   #include <metal_stdlib>
@@ -52,6 +66,12 @@ private let shader = """
     float stripes;
     float dim;
     float uniform;
+    float2 magnet;
+    float magnetOn;
+    float magnetRadius;
+    float magnetTwist;
+    float magnetStripes;
+    float remains;
   };
 
   vertex float4 fill(uint id [[vertex_id]]) {
@@ -61,6 +81,7 @@ private let shader = """
 
   fragment float4 tube(float4 at [[position]],
                        texture2d<float> picture [[texture(0)]],
+                       texture2d<float> magnetization [[texture(1)]],
                        constant Field &field [[buffer(0)]]) {
     float2 pixel = at.xy;
     float2 size = field.size;
@@ -76,6 +97,15 @@ private let shader = """
     float2 push = strength * float2(rim.x * sin(turn) - rim.y * cos(turn),
                                     rim.y * sin(turn) + rim.x * cos(turn));
     float2 from = pixel + field.reach * wave * push;
+
+    // The magnet's pole faces the glass. Its field falls off like a pole's a
+    // radius behind the glass, twists the beams around it and pulls them in a
+    // little.
+    float2 toMagnet = (pixel - field.magnet) / field.magnetRadius;
+    float pole = field.magnetOn * pow(1 + dot(toMagnet, toMagnet), -1.5);
+    from += field.magnetRadius * field.magnetTwist * pole
+      * float2(-toMagnet.y + 0.3 * toMagnet.x, toMagnet.x + 0.3 * toMagnet.y);
+
     // The tube is dark where the picture has moved away.
     constexpr sampler linear(filter::linear, address::clamp_to_zero);
     float3 color = picture.sample(linear, from / size).rgb;
@@ -85,7 +115,8 @@ private let shader = """
     // axis, and further towards the rim. Each scanline sees the current at a
     // different moment, so even the uniform push bands the middle.
     float2 face = float2((pixel.x / size.x - 0.5) * size.x / size.y, pixel.y / size.y - 0.5);
-    float off = field.stripes * wave * (field.uniform - 2 * face.y * (1 + dot(face, face)));
+    float off = field.stripes * wave * (field.uniform - 2 * face.y * (1 + dot(face, face)))
+      + field.magnetStripes * (pole + field.remains * magnetization.sample(linear, pixel / size).r);
     // The beams are a third of the way to the next stripe apart. Less than a
     // stripe off, they still mostly land on their own.
     float3 step = off + float3(2.0 / 3, 1.0 / 3, 0);
@@ -106,6 +137,12 @@ private struct Field {
   var stripes: Float
   var dim: Float
   var uniform: Float
+  var magnet: SIMD2<Float>
+  var magnetOn: Float
+  var magnetRadius: Float
+  var magnetTwist: Float
+  var magnetStripes: Float
+  var remains: Float
 }
 
 private let device = MTLCreateSystemDefaultDevice()!
@@ -127,6 +164,9 @@ private let textures: CVMetalTextureCache = {
 // One display: its live picture and the window that draws it through the
 // field.
 final class Tube: NSObject, SCStreamOutput {
+  var magnet = false
+  // Whether the magnet has left blotches that only a degauss clears.
+  private(set) var magnetized = false
   private let screen: NSScreen
   private var stream: SCStream?
   private let window: NSWindow
@@ -137,6 +177,9 @@ final class Tube: NSObject, SCStreamOutput {
   private var closed = 0.0
   private var link: CADisplayLink?
   private var firstFrame: CheckedContinuation<Void, Never>?
+  private let map: MTLTexture
+  private var mask: [UInt8]
+  private var lastMagnet: SIMD2<Float>?
 
   init(screen: NSScreen) {
     self.screen = screen
@@ -163,7 +206,13 @@ final class Tube: NSObject, SCStreamOutput {
     view.wantsLayer = true
     view.layer = layer
     window.contentView = view
+    let description = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: .r8Unorm, width: Int(layer.drawableSize.width) / mapScale,
+      height: Int(layer.drawableSize.height) / mapScale, mipmapped: false)
+    map = device.makeTexture(descriptor: description)!
+    mask = [UInt8](repeating: 0, count: map.width * map.height)
     super.init()
+    demagnetize()
     // Compiling the shader and putting a window on screen take a few tenths of
     // a second, so both happen before the relay closes. The window stays clear
     // until the first paint.
@@ -171,9 +220,11 @@ final class Tube: NSObject, SCStreamOutput {
     window.orderFrontRegardless()
   }
 
+  var windowID: CGWindowID { CGWindowID(window.windowNumber) }
+
   // Starts capturing this display, without `excluding`, and returns once the
   // first picture is in.
-  func warmUp(_ content: SCShareableContent, excluding: [SCRunningApplication]) async throws {
+  func warmUp(_ content: SCShareableContent, excluding: [SCWindow]) async throws {
     let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
     guard let display = content.displays.first(where: { $0.displayID == id }) else { return }
     let configuration = SCStreamConfiguration()
@@ -185,7 +236,7 @@ final class Tube: NSObject, SCStreamOutput {
     configuration.minimumFrameInterval = CMTime(value: 1, timescale: 120)
     configuration.queueDepth = 4
     let stream = SCStream(
-      filter: SCContentFilter(display: display, excludingApplications: excluding, exceptingWindows: []),
+      filter: SCContentFilter(display: display, excludingWindows: excluding),
       configuration: configuration, delegate: nil)
     try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: .global(qos: .userInteractive))
     self.stream = stream
@@ -202,14 +253,55 @@ final class Tube: NSObject, SCStreamOutput {
     }
   }
 
-  func degauss(_ cycle: Cycle, closed: Double) {
-    guard stream != nil else { return }
-    self.cycle = cycle
-    self.closed = closed
+  func start() {
     let link = window.contentView!.displayLink(target: self, selector: #selector(paint))
     link.add(to: .main, forMode: .common)
     self.link = link
+  }
+
+  func degauss(_ cycle: Cycle, closed: Double) {
+    self.cycle = cycle
+    self.closed = closed
     paint()
+  }
+
+  // The relay has opened: the coil has taken the magnetization with it.
+  func settle() {
+    cycle = nil
+    demagnetize()
+  }
+
+  private func demagnetize() {
+    mask = [UInt8](repeating: 0, count: mask.count)
+    map.replace(
+      region: MTLRegionMake2D(0, 0, map.width, map.height), mipmapLevel: 0, withBytes: mask,
+      bytesPerRow: map.width)
+    magnetized = false
+    lastMagnet = nil
+  }
+
+  // The mask keeps the strongest field the magnet held to each spot.
+  private func magnetize(at magnet: SIMD2<Float>, radius: Float) {
+    guard magnet != lastMagnet else { return }
+    lastMagnet = magnet
+    let centre = magnet / Float(mapScale)
+    let reach = radius / Float(mapScale)
+    let x0 = max(0, Int(centre.x - 3 * reach)), x1 = min(map.width, Int(centre.x + 3 * reach))
+    let y0 = max(0, Int(centre.y - 3 * reach)), y1 = min(map.height, Int(centre.y + 3 * reach))
+    guard x0 < x1, y0 < y1 else { return }
+    for y in y0..<y1 {
+      for x in x0..<x1 {
+        let d = (SIMD2(Float(x), Float(y)) - centre) / reach
+        let held = UInt8(255 * remanence * pow(1 + (d * d).sum(), -1.5))
+        mask[y * map.width + x] = max(mask[y * map.width + x], held)
+      }
+    }
+    mask.withUnsafeBytes { bytes in
+      map.replace(
+        region: MTLRegionMake2D(x0, y0, x1 - x0, y1 - y0), mipmapLevel: 0,
+        withBytes: bytes.baseAddress! + y0 * map.width + x0, bytesPerRow: map.width)
+    }
+    magnetized = true
   }
 
   func stop() {
@@ -241,7 +333,6 @@ final class Tube: NSObject, SCStreamOutput {
   }
 
   @objc private func paint() {
-    guard let cycle else { return }
     lock.lock()
     let picture = latest
     lock.unlock()
@@ -252,15 +343,26 @@ final class Tube: NSObject, SCStreamOutput {
     // The picture only changes when the tube starts a new frame.
     let frame = ((ProcessInfo.processInfo.systemUptime - closed) * refreshHz).rounded(.down)
     let seconds = frame / refreshHz
+    let current = cycle.map { Float($0.amplitude(seconds)) } ?? 0
     let size = layer.drawableSize
+    let diagonal = Float(hypot(size.width, size.height))
+    let mouse = NSEvent.mouseLocation
+    let scale = Float(screen.backingScaleFactor)
+    let magnetAt = SIMD2(
+      Float(mouse.x - screen.frame.minX) * scale, Float(screen.frame.maxY - mouse.y) * scale)
+    if magnet { magnetize(at: magnetAt, radius: magnetRadius * diagonal) }
     var field = Field(
       size: SIMD2(Float(size.width), Float(size.height)),
-      current: Float(cycle.amplitude(seconds)),
-      angle: Float((2 * .pi * cycle.hz * seconds + cycle.phase).truncatingRemainder(dividingBy: 2 * .pi)),
+      current: current,
+      angle: Float(cycle.map { (2 * .pi * $0.hz * seconds + $0.phase).truncatingRemainder(dividingBy: 2 * .pi) } ?? 0),
       // How far the mains moves on while the tube paints one frame.
-      perFrame: Float(2 * .pi * cycle.hz / refreshHz),
-      reach: reach * Float(hypot(size.width, size.height)),
-      middle: middle, spiral: spiral, stripes: stripes, dim: dim, uniform: uniform)
+      perFrame: Float(2 * .pi * (cycle?.hz ?? 0) / refreshHz),
+      reach: reach * diagonal,
+      middle: middle, spiral: spiral, stripes: stripes, dim: dim, uniform: uniform,
+      magnet: magnetAt, magnetOn: magnet ? 1 : 0, magnetRadius: magnetRadius * diagonal,
+      magnetTwist: magnetTwist, magnetStripes: magnetStripes,
+      // The coil's field takes the magnetization down with it.
+      remains: cycle == nil ? 1 : current)
 
     let pass = MTLRenderPassDescriptor()
     pass.colorAttachments[0].texture = drawable.texture
@@ -270,6 +372,7 @@ final class Tube: NSObject, SCStreamOutput {
     let encoder = commands.makeRenderCommandEncoder(descriptor: pass)!
     encoder.setRenderPipelineState(pipeline)
     encoder.setFragmentTexture(texture, index: 0)
+    encoder.setFragmentTexture(map, index: 1)
     encoder.setFragmentBytes(&field, length: MemoryLayout<Field>.stride, index: 0)
     encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     encoder.endEncoding()

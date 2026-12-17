@@ -5,7 +5,8 @@ import ScreenCaptureKit
 import ServiceManagement
 
 // A menu bar app. Opening it, opening it again, its menu and Control-Option-
-// Shift-Command-D all press the degauss button.
+// Shift-Command-D all press the degauss button. Its menu also turns the cursor
+// into a magnet.
 
 private let icon = """
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -18,8 +19,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let coil = NSMenuItem(title: "", action: nil, keyEquivalent: "")
   private let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
+  private let magnet = NSMenuItem(title: "Magnet Cursor", action: #selector(toggleMagnet), keyEquivalent: "")
   private var hotKey: EventHotKeyRef?
   private var busy = false
+  private var tubes: [Tube] = []
+  private var lit: Task<Void, Error>?
+  private var recording: SCStream?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     let image = NSImage(data: Data(icon.utf8))!
@@ -33,6 +38,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
     button.keyEquivalentModifierMask = [.control, .option, .shift, .command]
     menu.addItem(button)
     menu.addItem(coil)
+    menu.addItem(magnet)
     menu.addItem(.separator())
     menu.addItem(login)
     menu.addItem(NSMenuItem(title: "Quit Degauss", action: #selector(NSApp.terminate), keyEquivalent: "q"))
@@ -104,50 +110,100 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
     guard !busy else { return }
     busy = true
     Task { @MainActor in
-      defer { busy = false }
-      if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+      defer {
+        busy = false
+        darkenIfIdle()
+      }
+      if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && tubes.isEmpty {
         let cycle = energize()
         hum(cycle)()
         try? await Task.sleep(for: .seconds(cycle.seconds))
         return
       }
-      guard CGPreflightScreenCaptureAccess() else {
-        askForScreenRecording()
-        return
-      }
       do {
-        // Capture only lists an app once it has windows, and the tubes' own
-        // windows have to stay out of what they draw.
-        let tubes = NSScreen.screens.map(Tube.init)
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        let me = content.applications.filter { $0.processID == getpid() }
-        try await withThrowingTaskGroup(of: Void.self) { group in
-          for tube in tubes { group.addTask { try await tube.warmUp(content, excluding: me) } }
-          try await group.waitForAll()
-        }
-        let recording = try await record(content)
+        try await light()
         let cycle = energize()
         let sound = hum(cycle)
         let closed = ProcessInfo.processInfo.systemUptime
         sound()
         for tube in tubes { tube.degauss(cycle, closed: closed) }
         try? await Task.sleep(for: .seconds(cycle.seconds))
-        for tube in tubes { tube.stop() }
-        try? await Task.sleep(for: .seconds(0.5))
-        try await recording?.stopCapture()
+        for tube in tubes { tube.settle() }
       } catch {
         NSLog("Degauss: \(error)")
-        askForScreenRecording()
       }
     }
   }
 
-  // `--record <folder>` films the main display, degauss included, on every
-  // press.
-  private func record(_ content: SCShareableContent) async throws -> SCStream? {
+  @objc private func toggleMagnet() {
+    magnet.state = magnet.state == .on ? .off : .on
+    Task { @MainActor in
+      if magnet.state == .on {
+        do { try await light() } catch {
+          magnet.state = .off
+          return
+        }
+      }
+      for tube in tubes { tube.magnet = magnet.state == .on }
+      darkenIfIdle()
+    }
+  }
+
+  // Puts a tube over every display, once.
+  private func light() async throws {
+    if lit == nil {
+      lit = Task { @MainActor in
+        guard CGPreflightScreenCaptureAccess() else {
+          askForScreenRecording()
+          throw CancellationError()
+        }
+        do {
+          // Capture only lists the tubes' windows once they exist, and they
+          // have to stay out of what they draw.
+          let tubes = NSScreen.screens.map(Tube.init)
+          self.tubes = tubes
+          let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+          let own = content.windows.filter { window in tubes.contains { $0.windowID == window.windowID } }
+          try await withThrowingTaskGroup(of: Void.self) { group in
+            for tube in tubes { group.addTask { try await tube.warmUp(content, excluding: own) } }
+            try await group.waitForAll()
+          }
+          for tube in tubes { tube.start() }
+          recording = try await record()
+        } catch {
+          askForScreenRecording()
+          throw error
+        }
+      }
+    }
+    do {
+      try await lit!.value
+    } catch {
+      darken()
+      throw error
+    }
+  }
+
+  // Tubes stay up while the magnet is on or has left blotches.
+  private func darkenIfIdle() {
+    if !busy && magnet.state == .off && !tubes.contains(where: \.magnetized) { darken() }
+  }
+
+  private func darken() {
+    recording?.stopCapture { _ in }
+    recording = nil
+    for tube in tubes { tube.stop() }
+    tubes = []
+    lit = nil
+  }
+
+  // `--record <folder>` films the main display whenever the tubes are up.
+  private func record() async throws -> SCStream? {
     guard let flag = CommandLine.arguments.firstIndex(of: "--record"),
-      CommandLine.arguments.indices.contains(flag + 1),
-      let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() })
+      CommandLine.arguments.indices.contains(flag + 1)
+    else { return nil }
+    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() })
     else { return nil }
     let folder = URL(fileURLWithPath: CommandLine.arguments[flag + 1])
     let configuration = SCStreamConfiguration()
