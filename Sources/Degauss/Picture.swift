@@ -18,18 +18,17 @@ import ScreenCaptureKit
 //
 // The live screen comes in through ScreenCaptureKit, minus this app's own
 // windows, and a borderless window over each display draws it through the
-// field. The push matches Connect's degauss button. The bands are stronger
-// than Connect's, which Steven preferred.
+// field. The formulas and constants match Connect's degauss button.
 
 private let refreshHz = 75.0
-// These are picked by eye from a photo of a Trinitron.
+// These are picked by eye from a photo of a Trinitron and then exaggerated.
 // How far the corners move at full current, as a share of the diagonal.
-private let reach: Float = 0.07
+private let reach: Float = 0.12
 // How far the middle of the picture turns, as a share of the turn at the rim.
 private let middle: Float = 0.5
 // How far the push has turned from around the axis to towards it in the
 // corners, in radians.
-private let spiral: Float = 0.6
+private let spiral: Float = 1
 // How many stripes the beams are off at the top of the screen at full current.
 private let stripes: Float = 28
 // How much a beam between two of its stripes dims.

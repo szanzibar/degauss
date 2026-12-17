@@ -2,7 +2,7 @@
 
 Presses the degauss button of a CRT on your Mac. Whatever is on screen twists, bends and shows rainbow bands for a few seconds, with the relay clack and hum, then settles. The screen keeps updating underneath.
 
-The model is the one from Connect's degauss button: the coil current holds for 0.35 s, a thermistor chokes it, the relay opens at 4 s, and a second press soon after is weaker because the thermistor is still warm. Mains is 60 Hz in the Americas and 50 Hz elsewhere, by time zone. Each press closes the relay at a random point in the mains cycle, so no two look or sound the same.
+The model is the one from Connect's degauss button: the coil current holds for 0.8 s, a thermistor chokes it until it fades out, the relay opens at 4 s, and a second press soon after is weaker because the thermistor is still warm. Mains is 60 Hz in the Americas and 50 Hz elsewhere, by time zone. Each press closes the relay at a random point in the mains cycle, so no two look or sound the same.
 
 ## Install
 
