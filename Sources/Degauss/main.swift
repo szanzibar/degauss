@@ -45,11 +45,36 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
         Unmanaged<App>.fromOpaque(app!).takeUnretainedValue().press()
         return noErr
       }, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), nil)
-    RegisterEventHotKey(
-      UInt32(kVK_ANSI_D), UInt32(controlKey | optionKey | shiftKey | cmdKey),
-      EventHotKeyID(signature: OSType(0x4447_5353), id: 1), GetApplicationEventTarget(), 0, &hotKey)
+    registerHotKey()
+    DistributedNotificationCenter.default().addObserver(
+      self, selector: #selector(registerHotKey),
+      name: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil)
 
     press()
+  }
+
+  // Hot keys name a key, not a letter, so this finds the key that types "d"
+  // in the current layout, such as H on a QWERTY keyboard set to Dvorak.
+  @objc private func registerHotKey() {
+    var code = UInt32(kVK_ANSI_D)
+    let source = TISCopyCurrentKeyboardLayoutInputSource().takeRetainedValue()
+    if let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) {
+      let layout = CFDataGetBytePtr(Unmanaged<CFData>.fromOpaque(data).takeUnretainedValue())!
+      code = (0..<128).first { key in
+        var dead: UInt32 = 0
+        var length = 0
+        var typed = [UniChar](repeating: 0, count: 4)
+        UCKeyTranslate(
+          UnsafeRawPointer(layout).assumingMemoryBound(to: UCKeyboardLayout.self), UInt16(key),
+          UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysBit),
+          &dead, typed.count, &length, &typed)
+        return length == 1 && typed[0] == UniChar(("d" as Unicode.Scalar).value)
+      } ?? code
+    }
+    if let hotKey { UnregisterEventHotKey(hotKey) }
+    RegisterEventHotKey(
+      code, UInt32(controlKey | optionKey | shiftKey | cmdKey),
+      EventHotKeyID(signature: OSType(0x4447_5353), id: 1), GetApplicationEventTarget(), 0, &hotKey)
   }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
