@@ -21,7 +21,7 @@ Needs macOS 15 or later, on Apple silicon or Intel.
 
 Degauss lives in the menu bar. Any of these press the button:
 
-- Control-Option-Command-D, from any app.
+- Control-Option-Shift-Command-D, from any app.
 - Open Degauss again from Spotlight, Launchpad or Finder.
 - Degauss in its menu bar menu.
 

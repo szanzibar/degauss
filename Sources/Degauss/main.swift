@@ -5,7 +5,7 @@ import ScreenCaptureKit
 import ServiceManagement
 
 // A menu bar app. Opening it, opening it again, its menu and Control-Option-
-// Command-D all press the degauss button.
+// Shift-Command-D all press the degauss button.
 
 private let icon = """
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -30,7 +30,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
     let menu = NSMenu()
     menu.delegate = self
     let button = NSMenuItem(title: "Degauss", action: #selector(press), keyEquivalent: "d")
-    button.keyEquivalentModifierMask = [.control, .option, .command]
+    button.keyEquivalentModifierMask = [.control, .option, .shift, .command]
     menu.addItem(button)
     menu.addItem(coil)
     menu.addItem(.separator())
@@ -46,7 +46,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
         return noErr
       }, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), nil)
     RegisterEventHotKey(
-      UInt32(kVK_ANSI_D), UInt32(controlKey | optionKey | cmdKey),
+      UInt32(kVK_ANSI_D), UInt32(controlKey | optionKey | shiftKey | cmdKey),
       EventHotKeyID(signature: OSType(0x4447_5353), id: 1), GetApplicationEventTarget(), 0, &hotKey)
 
     press()
