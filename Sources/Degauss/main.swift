@@ -126,8 +126,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
     else { return nil }
     let folder = URL(fileURLWithPath: CommandLine.arguments[flag + 1])
     let configuration = SCStreamConfiguration()
-    configuration.width = display.width * 2
-    configuration.height = display.height * 2
+    configuration.width = display.width
+    configuration.height = display.height
     configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
     configuration.capturesAudio = true
     let stream = SCStream(
