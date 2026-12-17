@@ -82,7 +82,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
       defer { busy = false }
       if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
         let cycle = energize()
-        hum(cycle)
+        hum(cycle)()
         try? await Task.sleep(for: .seconds(cycle.seconds))
         return
       }
@@ -102,8 +102,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
         }
         let recording = try await record(content)
         let cycle = energize()
+        let sound = hum(cycle)
         let closed = ProcessInfo.processInfo.systemUptime
-        hum(cycle)
+        sound()
         for tube in tubes { tube.degauss(cycle, closed: closed) }
         try? await Task.sleep(for: .seconds(cycle.seconds))
         for tube in tubes { tube.stop() }

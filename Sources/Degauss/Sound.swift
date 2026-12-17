@@ -69,7 +69,8 @@ func synthesize(_ cycle: Cycle, sampleRate: Double) -> [Float] {
 private let engine = AVAudioEngine()
 private let player = AVAudioPlayerNode()
 
-func hum(_ cycle: Cycle) {
+// Synthesizes the cycle's sound and returns what starts it.
+func hum(_ cycle: Cycle) -> () -> Void {
   let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
   if !engine.isRunning {
     engine.attach(player)
@@ -82,6 +83,8 @@ func hum(_ cycle: Cycle) {
   sound.withUnsafeBufferPointer {
     buffer.floatChannelData![0].update(from: $0.baseAddress!, count: sound.count)
   }
-  player.scheduleBuffer(buffer, at: nil, options: .interrupts)
-  player.play()
+  return {
+    player.scheduleBuffer(buffer, at: nil, options: .interrupts)
+    player.play()
+  }
 }
