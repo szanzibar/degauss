@@ -12,13 +12,14 @@ import ScreenCaptureKit
 // frame top to bottom while the mains keeps alternating, so each scanline is
 // pushed by the current at the moment it is drawn, and the edges turn wavy.
 //
-// A beam pushed sideways leaves its own phosphor stripes, a whole stripe every
-// few scanlines. A beam between two of its stripes dims, and the three beams
-// take turns, which shows as fine rainbow bands.
+// The field also moves the beams off their own phosphor stripes, a whole
+// stripe every few scanlines. A beam between two of its stripes dims, and the
+// three beams take turns, which shows as fine rainbow bands.
 //
 // The live screen comes in through ScreenCaptureKit, minus this app's own
 // windows, and a borderless window over each display draws it through the
-// field. The formulas and constants match Connect's degauss button.
+// field. The push matches Connect's degauss button. The bands are stronger
+// than Connect's, which Steven preferred.
 
 private let refreshHz = 75.0
 // These are picked by eye from a photo of a Trinitron.
@@ -29,11 +30,13 @@ private let middle: Float = 0.5
 // How far the push has turned from around the axis to towards it in the
 // corners, in radians.
 private let spiral: Float = 0.6
-// How many stripes a beam is off when it is pushed sideways as far as the
-// corners move.
-private let stripes: Float = 110
+// How many stripes the beams are off at the top of the screen at full current.
+private let stripes: Float = 28
 // How much a beam between two of its stripes dims.
-private let dim: Float = 0.4
+private let dim: Float = 0.5
+// The coil sits off the axis, so part of its field pushes every beam the same
+// way. As a share of the push at the top of the screen.
+private let uniform: Float = 0.5
 
 private let shader = """
   #include <metal_stdlib>
@@ -49,6 +52,7 @@ private let shader = """
     float spiral;
     float stripes;
     float dim;
+    float uniform;
   };
 
   vertex float4 fill(uint id [[vertex_id]]) {
@@ -77,8 +81,12 @@ private let shader = """
     constexpr sampler linear(filter::linear, address::clamp_to_zero);
     float3 color = picture.sample(linear, from / size).rgb;
 
-    // How many stripes off its own the sideways push lands a beam.
-    float off = field.stripes * wave * push.x;
+    // How far off its stripes a beam lands, 1 at the top of the screen at
+    // full current: the field moves it sideways by its height above the
+    // axis, and further towards the rim. Each scanline sees the current at a
+    // different moment, so even the uniform push bands the middle.
+    float2 face = float2((pixel.x / size.x - 0.5) * size.x / size.y, pixel.y / size.y - 0.5);
+    float off = field.stripes * wave * (field.uniform - 2 * face.y * (1 + dot(face, face)));
     // The beams are a third of the way to the next stripe apart. Less than a
     // stripe off, they still mostly land on their own.
     float3 step = off + float3(2.0 / 3, 1.0 / 3, 0);
@@ -98,6 +106,7 @@ private struct Field {
   var spiral: Float
   var stripes: Float
   var dim: Float
+  var uniform: Float
 }
 
 private let device = MTLCreateSystemDefaultDevice()!
@@ -252,7 +261,7 @@ final class Tube: NSObject, SCStreamOutput {
       // How far the mains moves on while the tube paints one frame.
       perFrame: Float(2 * .pi * cycle.hz / refreshHz),
       reach: reach * Float(hypot(size.width, size.height)),
-      middle: middle, spiral: spiral, stripes: stripes, dim: dim)
+      middle: middle, spiral: spiral, stripes: stripes, dim: dim, uniform: uniform)
 
     let pass = MTLRenderPassDescriptor()
     pass.colorAttachments[0].texture = drawable.texture
