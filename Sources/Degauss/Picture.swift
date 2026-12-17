@@ -1,0 +1,263 @@
+import AppKit
+import CoreMedia
+import Metal
+import QuartzCore
+import ScreenCaptureKit
+
+// What the coil's field does to the picture.
+//
+// The field pushes the beams sideways around the axis of the tube and towards
+// it, hardest next to the coil at the rim: the edges of the picture move far
+// more than its middle. The tube paints a frame top to bottom while the mains
+// keeps alternating, so each scanline is pushed by the current at the moment
+// it is drawn, and the edges turn wavy.
+//
+// The same push moves the beams off their own phosphor stripes, a whole
+// stripe every few scanlines. A beam between two of its stripes dims, and the
+// three beams take turns, which shows as fine rainbow bands.
+//
+// The live screen comes in through ScreenCaptureKit, minus this app's own
+// windows, and a borderless window over each display draws it through the
+// field.
+
+private let refreshHz = 75.0
+// How far the corners move at full current, as a share of the diagonal.
+private let reach: Float = 0.05
+// The share of the push at the rim that the middle of the picture gets.
+private let middle: Float = 0.15
+// How far the beams are pulled towards the axis, as a share of the twist.
+private let pinch: Float = 0.6
+// How many stripes the beams are off at the top of the screen at full current.
+// Picked by eye from photos, like dim.
+private let stripes: Float = 28
+// How much a beam between two of its stripes dims.
+private let dim: Float = 0.5
+
+private let shader = """
+  #include <metal_stdlib>
+  using namespace metal;
+
+  struct Field {
+    float2 size;
+    float current;
+    float angle;
+    float perFrame;
+    float reach;
+    float middle;
+    float pinch;
+    float stripes;
+    float dim;
+  };
+
+  vertex float4 fill(uint id [[vertex_id]]) {
+    float2 corner = float2((id << 1) & 2, id & 2);
+    return float4(corner * 2 - 1, 0, 1);
+  }
+
+  fragment float4 tube(float4 at [[position]],
+                       texture2d<float> picture [[texture(0)]],
+                       constant Field &field [[buffer(0)]]) {
+    float2 pixel = at.xy;
+    float2 size = field.size;
+    // The share of the current this scanline sees.
+    float wave = field.current * sin(field.angle + field.perFrame * pixel.y / size.y);
+
+    // Sideways around the axis and towards it, as a share of the half diagonal.
+    float2 rim = (pixel - size / 2) / (length(size) / 2);
+    float fromAxis = dot(rim, rim);
+    float push = wave * (field.middle + (1 - field.middle) * fromAxis * fromAxis) / (1 + field.pinch);
+    float2 twist = float2(-rim.y + field.pinch * rim.x, rim.x + field.pinch * rim.y);
+    float2 from = pixel + field.reach * push * twist;
+    // The tube is dark where the picture has moved away.
+    constexpr sampler linear(filter::linear, address::clamp_to_zero);
+    float3 color = picture.sample(linear, from / size).rgb;
+
+    // How far off its stripes a beam lands, 1 at the top of the screen at
+    // full current: the twist moves it sideways by its height above the
+    // axis, and further towards the rim.
+    float2 face = float2((pixel.x / size.x - 0.5) * size.x / size.y, pixel.y / size.y - 0.5);
+    float off = field.stripes * wave * -2 * face.y * (1 + dot(face, face));
+    // The beams are a third of the way to the next stripe apart. Less than a
+    // stripe off, they still mostly land on their own.
+    float3 step = off + float3(2.0 / 3, 1.0 / 3, 0);
+    float3 dims = min(1.0, abs(off)) * field.dim * (1 - cos(2 * M_PI_F * step)) / 2;
+    // A beam that misses its stripes only dims what the picture lights.
+    return float4(color * (1 - dims), 1);
+  }
+  """
+
+private struct Field {
+  var size: SIMD2<Float>
+  var current: Float
+  var angle: Float
+  var perFrame: Float
+  var reach: Float
+  var middle: Float
+  var pinch: Float
+  var stripes: Float
+  var dim: Float
+}
+
+private let device = MTLCreateSystemDefaultDevice()!
+private let queue = device.makeCommandQueue()!
+private let pipeline: MTLRenderPipelineState = {
+  let library = try! device.makeLibrary(source: shader, options: nil)
+  let description = MTLRenderPipelineDescriptor()
+  description.vertexFunction = library.makeFunction(name: "fill")
+  description.fragmentFunction = library.makeFunction(name: "tube")
+  description.colorAttachments[0].pixelFormat = .bgra8Unorm
+  return try! device.makeRenderPipelineState(descriptor: description)
+}()
+private let textures: CVMetalTextureCache = {
+  var cache: CVMetalTextureCache?
+  CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
+  return cache!
+}()
+
+// One display: its live picture and the window that draws it through the
+// field.
+final class Tube: NSObject, SCStreamOutput {
+  private let screen: NSScreen
+  private let stream: SCStream
+  private let window: NSWindow
+  private let layer = CAMetalLayer()
+  private let lock = NSLock()
+  private var latest: CVMetalTexture?
+  private var cycle: Cycle?
+  private var closed = 0.0
+  private var link: CADisplayLink?
+  private var firstFrame: CheckedContinuation<Void, Never>?
+
+  init(screen: NSScreen, display: SCDisplay, excluding: [SCRunningApplication]) {
+    self.screen = screen
+    let scale = screen.backingScaleFactor
+    let configuration = SCStreamConfiguration()
+    configuration.width = Int(screen.frame.width * scale)
+    configuration.height = Int(screen.frame.height * scale)
+    configuration.pixelFormat = kCVPixelFormatType_32BGRA
+    configuration.colorSpaceName = CGColorSpace.displayP3
+    configuration.showsCursor = false
+    configuration.minimumFrameInterval = CMTime(value: 1, timescale: 120)
+    configuration.queueDepth = 4
+    stream = SCStream(
+      filter: SCContentFilter(display: display, excludingApplications: excluding, exceptingWindows: []),
+      configuration: configuration, delegate: nil)
+
+    window = NSWindow(
+      contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.level = .screenSaver
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    window.hasShadow = false
+    window.ignoresMouseEvents = true
+    window.isReleasedWhenClosed = false
+    window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    window.setFrame(screen.frame, display: false)
+
+    layer.device = device
+    layer.pixelFormat = .bgra8Unorm
+    layer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
+    layer.framebufferOnly = true
+    layer.isOpaque = false
+    layer.contentsScale = scale
+    layer.drawableSize = CGSize(width: configuration.width, height: configuration.height)
+    let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+    view.wantsLayer = true
+    view.layer = layer
+    window.contentView = view
+    super.init()
+    try? stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: .global(qos: .userInteractive))
+  }
+
+  // Starts capturing and returns once the first picture is in.
+  func warmUp() async throws {
+    try await stream.startCapture()
+    await withCheckedContinuation { continuation in
+      lock.lock()
+      if latest != nil {
+        lock.unlock()
+        continuation.resume()
+      } else {
+        firstFrame = continuation
+        lock.unlock()
+      }
+    }
+  }
+
+  func degauss(_ cycle: Cycle, closed: Double) {
+    self.cycle = cycle
+    self.closed = closed
+    window.orderFrontRegardless()
+    let link = window.contentView!.displayLink(target: self, selector: #selector(paint))
+    link.add(to: .main, forMode: .common)
+    self.link = link
+    paint()
+  }
+
+  func stop() {
+    link?.invalidate()
+    link = nil
+    window.orderOut(nil)
+    stream.stopCapture { _ in }
+  }
+
+  func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+    // Frames where nothing changed carry no picture; keep the last one.
+    guard
+      let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false)
+        as? [[SCStreamFrameInfo: Any]],
+      let status = attachments.first?[.status] as? Int,
+      SCFrameStatus(rawValue: status) == .complete,
+      let pixels = CMSampleBufferGetImageBuffer(buffer)
+    else { return }
+    var texture: CVMetalTexture?
+    CVMetalTextureCacheCreateTextureFromImage(
+      nil, textures, pixels, nil, .bgra8Unorm,
+      CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels), 0, &texture)
+    lock.lock()
+    latest = texture
+    let waiting = firstFrame
+    firstFrame = nil
+    lock.unlock()
+    waiting?.resume()
+  }
+
+  @objc private func paint() {
+    guard let cycle else { return }
+    lock.lock()
+    let picture = latest
+    lock.unlock()
+    guard let picture, let texture = CVMetalTextureGetTexture(picture),
+      let drawable = layer.nextDrawable()
+    else { return }
+
+    // The picture only changes when the tube starts a new frame.
+    let frame = ((ProcessInfo.processInfo.systemUptime - closed) * refreshHz).rounded(.down)
+    let seconds = frame / refreshHz
+    let size = layer.drawableSize
+    var field = Field(
+      size: SIMD2(Float(size.width), Float(size.height)),
+      current: Float(cycle.amplitude(seconds)),
+      angle: Float((2 * .pi * cycle.hz * seconds + cycle.phase).truncatingRemainder(dividingBy: 2 * .pi)),
+      // How far the mains moves on while the tube paints one frame.
+      perFrame: Float(2 * .pi * cycle.hz / refreshHz),
+      reach: 2 * reach * (1 + pinch) * Float(hypot(size.width, size.height)) / 2,
+      middle: middle, pinch: pinch, stripes: stripes, dim: dim)
+
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = drawable.texture
+    pass.colorAttachments[0].loadAction = .dontCare
+    pass.colorAttachments[0].storeAction = .store
+    let commands = queue.makeCommandBuffer()!
+    let encoder = commands.makeRenderCommandEncoder(descriptor: pass)!
+    encoder.setRenderPipelineState(pipeline)
+    encoder.setFragmentTexture(texture, index: 0)
+    encoder.setFragmentBytes(&field, length: MemoryLayout<Field>.stride, index: 0)
+    encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+    encoder.endEncoding()
+    // Keep the captured surface alive until the GPU has read it.
+    commands.addCompletedHandler { _ in _ = picture }
+    commands.present(drawable)
+    commands.commit()
+  }
+}
