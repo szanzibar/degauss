@@ -46,6 +46,8 @@ private let magnetRadius: Float = 0.08
 private let magnetTwist: Float = 0.35
 // How many stripes the beams are off right under the magnet.
 private let magnetStripes: Float = 8
+// How long pulling the magnet away from the glass takes, in seconds.
+let pullSeconds = 0.8
 // How strongly the mask keeps the field the magnet held to it.
 private let remanence: Float = 0.25
 // The magnetization is smooth, so a map at an eighth of the screen is enough.
@@ -67,7 +69,7 @@ private let shader = """
     float dim;
     float uniform;
     float2 magnet;
-    float magnetOn;
+    float magnetStrength;
     float magnetRadius;
     float magnetTwist;
     float magnetStripes;
@@ -100,9 +102,9 @@ private let shader = """
 
     // The magnet's pole faces the glass. Its field falls off like a pole's a
     // radius behind the glass, twists the beams around it and pulls them in a
-    // little.
+    // little. A pole pulled further away reaches wider and weaker.
     float2 toMagnet = (pixel - field.magnet) / field.magnetRadius;
-    float pole = field.magnetOn * pow(1 + dot(toMagnet, toMagnet), -1.5);
+    float pole = field.magnetStrength * pow(1 + dot(toMagnet, toMagnet), -1.5);
     from += field.magnetRadius * field.magnetTwist * pole
       * float2(-toMagnet.y + 0.3 * toMagnet.x, toMagnet.x + 0.3 * toMagnet.y);
 
@@ -138,7 +140,7 @@ private struct Field {
   var dim: Float
   var uniform: Float
   var magnet: SIMD2<Float>
-  var magnetOn: Float
+  var magnetStrength: Float
   var magnetRadius: Float
   var magnetTwist: Float
   var magnetStripes: Float
@@ -164,7 +166,9 @@ private let textures: CVMetalTextureCache = {
 // One display: its live picture and the window that draws it through the
 // field.
 final class Tube: NSObject, SCStreamOutput {
-  var magnet = false
+  var magnet = false {
+    didSet { pulled = !magnet && oldValue ? ProcessInfo.processInfo.systemUptime : nil }
+  }
   // Whether the magnet has left blotches that only a degauss clears.
   private(set) var magnetized = false
   private let screen: NSScreen
@@ -179,7 +183,9 @@ final class Tube: NSObject, SCStreamOutput {
   private var firstFrame: CheckedContinuation<Void, Never>?
   private let map: MTLTexture
   private var mask: [UInt8]
-  private var lastMagnet: SIMD2<Float>?
+  private var lastMagnet: SIMD3<Float>?
+  // When the magnet started moving away from the glass.
+  private var pulled: Double?
 
   init(screen: NSScreen) {
     self.screen = screen
@@ -280,10 +286,11 @@ final class Tube: NSObject, SCStreamOutput {
     lastMagnet = nil
   }
 
-  // The mask keeps the strongest field the magnet held to each spot.
-  private func magnetize(at magnet: SIMD2<Float>, radius: Float) {
-    guard magnet != lastMagnet else { return }
-    lastMagnet = magnet
+  // The mask keeps the strongest field the magnet held to each spot. `lift`
+  // is how far the pole is from the glass, 1 when it touches.
+  private func magnetize(at magnet: SIMD2<Float>, radius: Float, lift: Float) {
+    guard SIMD3(magnet, lift) != lastMagnet else { return }
+    lastMagnet = SIMD3(magnet, lift)
     let centre = magnet / Float(mapScale)
     let reach = radius / Float(mapScale)
     let x0 = max(0, Int(centre.x - 3 * reach)), x1 = min(map.width, Int(centre.x + 3 * reach))
@@ -292,7 +299,7 @@ final class Tube: NSObject, SCStreamOutput {
     for y in y0..<y1 {
       for x in x0..<x1 {
         let d = (SIMD2(Float(x), Float(y)) - centre) / reach
-        let held = UInt8(255 * remanence * pow(1 + (d * d).sum(), -1.5))
+        let held = UInt8(255 * remanence / (lift * lift) * pow(1 + (d * d).sum(), -1.5))
         mask[y * map.width + x] = max(mask[y * map.width + x], held)
       }
     }
@@ -350,7 +357,12 @@ final class Tube: NSObject, SCStreamOutput {
     let scale = Float(screen.backingScaleFactor)
     let magnetAt = SIMD2(
       Float(mouse.x - screen.frame.minX) * scale, Float(screen.frame.maxY - mouse.y) * scale)
-    if magnet { magnetize(at: magnetAt, radius: magnetRadius * diagonal) }
+    // Pulled away, the pole moves off the glass faster and faster.
+    let away = pulled.map { Float((ProcessInfo.processInfo.systemUptime - $0) / pullSeconds) }
+    if let away, away >= 1 { pulled = nil }
+    let lift = 1 + 8 * min(1, away ?? 0) * min(1, away ?? 0)
+    let held = magnet || pulled != nil
+    if held { magnetize(at: magnetAt, radius: magnetRadius * diagonal * lift, lift: lift) }
     var field = Field(
       size: SIMD2(Float(size.width), Float(size.height)),
       current: current,
@@ -359,7 +371,7 @@ final class Tube: NSObject, SCStreamOutput {
       perFrame: Float(2 * .pi * (cycle?.hz ?? 0) / refreshHz),
       reach: reach * diagonal,
       middle: middle, spiral: spiral, stripes: stripes, dim: dim, uniform: uniform,
-      magnet: magnetAt, magnetOn: magnet ? 1 : 0, magnetRadius: magnetRadius * diagonal,
+      magnet: magnetAt, magnetStrength: held ? 1 / (lift * lift) : 0, magnetRadius: magnetRadius * diagonal * lift,
       magnetTwist: magnetTwist, magnetStripes: magnetStripes,
       // The coil's field takes the magnetization down with it.
       remains: cycle == nil ? 1 : current)

@@ -145,6 +145,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
         }
       }
       for tube in tubes { tube.magnet = magnet.state == .on }
+      if magnet.state == .off { try? await Task.sleep(for: .seconds(pullSeconds)) }
       darkenIfIdle()
     }
   }
