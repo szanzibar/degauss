@@ -1,46 +1,50 @@
 # Degauss
 
-Remember the degauss button on a CRT monitor? You pressed it, the relay went *clunk*, the tube hummed, and the whole picture twisted and swam in rainbows for a few seconds before snapping back crisp.
+I think a lot of you have been affected, like I have, by unwanted magnetic fields that keep building up, causing distressing artifacts on your screen while trying to get work done. That's why I built a tool to degauss your screen as a dedicated Mac app. The stray magnetic fields can build up anywhere, and we need to cover all our bases. Since I began regularly degaussing, my deep feelings of gloom, headaches, and sparkles in my peripheral vision have all resolved!
 
-Degauss brings that button to your Mac. Press it and whatever is on your screen, live and still updating, gets degaussed.
+![Degauss clearing stray magnetic fields from a Wikipedia page](docs/degauss.gif)
 
-![Degauss twisting a Wikipedia page into rainbow bands](docs/degauss.gif)
+## How it works
 
-And because every kid who had a CRT also held a magnet to it at least once: turn on the magnet cursor and drag it across your screen. It leaves blotches behind, and only a degauss cleans them up.
+Degauss uses the same technique CRT monitors trusted for decades. A coil around the tube carries alternating current from the mains. A thermistor in series heats up and chokes that current over a few seconds, so the field swings back and forth while it shrinks to nothing, and takes the stray magnetism with it. Then the relay clacks open. You'll hear all of it: the clack, the hum of the steel, and the relay dropping out.
+
+Every treatment closes the relay at a different point in the mains cycle, so no two degausses look or sound alike. Degauss works out whether your mains runs at 50 or 60 Hz from your time zone. Don't overdo it: a second degauss right after the first does nothing, and one within half a minute is weaker, because the thermistor is still warm.
+
+## Magnet cursor
+
+Sometimes you may want to see how bad you can mess up the screen before it breaks, or before your dad yells at you to stop breaking the screen.
 
 ![The magnet cursor leaving rainbow rings across the screen](docs/magnet.gif)
 
-It's built on a model of the real circuit: a coil around the tube, a thermistor that chokes the current over a few seconds, and a relay that clacks open at the end. The sound is synthesized from the same current. Every press lands at a different point in the mains cycle, so no two degausses look or sound the same, and pressing again soon after is weaker, because the thermistor is still warm. Just like the real thing.
+Press Control-Option-Shift-Command-M to bring a magnet to the glass, and drag it around. Press it again to pull the magnet away. The damage stays after the magnet is gone, so degauss when you're done, or when you hear your dad coming.
 
 ## Install
 
-Paste this in Terminal:
+Treatment is one Terminal command away:
 
 ```sh
 curl -fsSL -o /tmp/Degauss.zip https://github.com/szanzibar/degauss/releases/latest/download/Degauss.zip && ditto -x -k /tmp/Degauss.zip /Applications && open /Applications/Degauss.app
 ```
 
-Degauss then asks for Screen & System Audio Recording, which it needs to see what to bend. Turn it on in System Settings, quit Degauss from its menu bar icon and open it again.
+Degauss then asks for Screen & System Audio Recording, because it can't degauss what it can't see. Turn it on in System Settings, quit Degauss from its menu bar icon and open it again.
 
 Needs macOS 15 or later, on Apple silicon or Intel.
 
 The app isn't notarized by Apple. Downloaded with `curl`, macOS opens it without asking. If you download the zip in a browser instead, macOS blocks it the first time: try to open it, then click Open Anyway in System Settings > Privacy & Security.
 
-## Use
+## Dosage
 
-Degauss lives in the menu bar. Any of these press the button:
+Degauss lives in your menu bar, ready whenever the fields build up. To degauss:
 
-- Control-Option-Shift-Command-D, from any app.
+- Press Control-Option-Shift-Command-D, from any app.
 - Open Degauss again from Spotlight, Launchpad or Finder.
-- Degauss in its menu bar menu.
+- Pick Degauss in its menu bar menu.
 
-Control-Option-Shift-Command-M, or Magnet Cursor in the menu, brings a magnet to the glass. Do it again to pull the magnet away. The shortcuts use whichever keys type D and M in your keyboard layout, so they work on Dvorak too.
-
-The menu also shows how warm the coil is and can open Degauss at login. With Reduce Motion on, you only hear it.
+The shortcuts use whichever keys type D and M in your keyboard layout, so they work on Dvorak too. The menu shows how warm the coil is and can open Degauss at login, for daily protection. With Reduce Motion on, you only hear it.
 
 ## Is it safe?
 
-You shouldn't have to take our word for it, so here's how to check.
+Degauss is non-invasive, and you shouldn't have to take my word for it:
 
 - **It's small.** The whole app is about 800 lines of Swift in [`Sources/Degauss`](Sources/Degauss), with no dependencies.
 - **It never goes online.** There is no networking code in it. `grep -rn -E 'URLSession|Network|socket' Sources` finds nothing.
@@ -53,7 +57,7 @@ You shouldn't have to take our word for it, so here's how to check.
 
 - **Or don't download it at all.** Build it yourself from source, as below.
 
-To remove it, quit it from the menu bar, delete it from Applications, and turn it off under Screen & System Audio Recording.
+To stop treatment, quit it from the menu bar, delete it from Applications, and turn it off under Screen & System Audio Recording. Side effects may include nostalgia.
 
 ## Build
 
