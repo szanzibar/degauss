@@ -2,18 +2,19 @@
 
 Presses the degauss button of a CRT on your Mac. Whatever is on screen twists, bends and shows rainbow bands for a few seconds, with the relay clack and hum, then settles. The screen keeps updating underneath.
 
-The model is the one from Connect's degauss button: the coil current holds for 0.8 s, a thermistor chokes it until it fades out, the relay opens at 4 s, and a second press soon after is weaker because the thermistor is still warm. Mains is 60 Hz in the Americas and 50 Hz elsewhere, by time zone. Each press closes the relay at a random point in the mains cycle, so no two look or sound the same.
+The coil current holds for 0.8 s, a thermistor chokes it until it fades out, the relay opens at 4 s, and a second press soon after is weaker because the thermistor is still warm. Mains is 60 Hz in the Americas and 50 Hz elsewhere, by time zone. Each press closes the relay at a random point in the mains cycle, so no two look or sound the same.
 
 ## Install
 
-1. Unzip `Degauss.zip` and drag `Degauss.app` to Applications.
-2. The app isn't notarized, so clear the download flag once in Terminal:
+Paste this in Terminal:
 
-   ```sh
-   xattr -dr com.apple.quarantine /Applications/Degauss.app
-   ```
+```sh
+curl -fsSL -o /tmp/Degauss.zip https://github.com/szanzibar/degauss/releases/latest/download/Degauss.zip && ditto -x -k /tmp/Degauss.zip /Applications && open /Applications/Degauss.app
+```
 
-3. Open Degauss. macOS asks for Screen & System Audio Recording. Turn it on in System Settings, then quit Degauss from its menu bar icon and open it again.
+The app isn't notarized. Downloaded with `curl`, it carries no quarantine flag, so macOS opens it without asking. Downloaded in a browser, macOS blocks it the first time: open it once, then click Open Anyway in System Settings > Privacy & Security.
+
+Degauss then asks for Screen & System Audio Recording. Turn it on in System Settings, quit Degauss from its menu bar icon and open it again.
 
 Needs macOS 15 or later, on Apple silicon or Intel.
 
