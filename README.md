@@ -38,6 +38,6 @@ Needs only the Command Line Tools, not Xcode:
 ./build-app.sh
 ```
 
-This writes `build/Degauss.app` and `build/Degauss.zip`, ad hoc signed. macOS ties the Screen Recording grant to the signature, so every ad hoc rebuild asks again. Set `SIGN_IDENTITY` (and `SIGN_KEYCHAIN`) to sign with a fixed certificate and keep the grant.
+This writes `build/Degauss.app` and `build/Degauss.zip`, ad hoc signed. GitHub Actions runs the same script on every push, and publishes each push to main as the latest release. macOS ties the Screen Recording grant to the signature, so every ad hoc rebuild asks again. Set `SIGN_IDENTITY` (and `SIGN_KEYCHAIN`) to sign with a fixed certificate and keep the grant.
 
 `open -n Degauss.app --args --record <folder>` also films the main display, sound included, whenever Degauss is drawing.
