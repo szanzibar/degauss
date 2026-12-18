@@ -46,8 +46,9 @@ private let magnetRadius: Float = 0.08
 private let magnetTwist: Float = 0.35
 // How many stripes the beams are off right under the magnet.
 private let magnetStripes: Float = 8
-// How long pulling the magnet away from the glass takes, in seconds.
-let pullSeconds = 0.8
+// How long bringing the magnet to the glass or pulling it away takes, in
+// seconds.
+let moveSeconds = 0.8
 // How strongly the mask keeps the field the magnet held to it.
 private let remanence: Float = 0.25
 // The magnetization is smooth, so a map at an eighth of the screen is enough.
@@ -167,7 +168,7 @@ private let textures: CVMetalTextureCache = {
 // field.
 final class Tube: NSObject, SCStreamOutput {
   var magnet = false {
-    didSet { pulled = !magnet && oldValue ? ProcessInfo.processInfo.systemUptime : nil }
+    didSet { if magnet != oldValue { moved = ProcessInfo.processInfo.systemUptime } }
   }
   // Whether the magnet has left blotches that only a degauss clears.
   private(set) var magnetized = false
@@ -184,8 +185,8 @@ final class Tube: NSObject, SCStreamOutput {
   private let map: MTLTexture
   private var mask: [UInt8]
   private var lastMagnet: SIMD3<Float>?
-  // When the magnet started moving away from the glass.
-  private var pulled: Double?
+  // When the magnet started moving to or from the glass.
+  private var moved: Double?
 
   init(screen: NSScreen) {
     self.screen = screen
@@ -357,11 +358,14 @@ final class Tube: NSObject, SCStreamOutput {
     let scale = Float(screen.backingScaleFactor)
     let magnetAt = SIMD2(
       Float(mouse.x - screen.frame.minX) * scale, Float(screen.frame.maxY - mouse.y) * scale)
-    // Pulled away, the pole moves off the glass faster and faster.
-    let away = pulled.map { Float((ProcessInfo.processInfo.systemUptime - $0) / pullSeconds) }
-    if let away, away >= 1 { pulled = nil }
-    let lift = 1 + 8 * min(1, away ?? 0) * min(1, away ?? 0)
-    let held = magnet || pulled != nil
+    // The pole slows down as it comes to the glass and speeds up as it is
+    // pulled away. `gap` is how far it is from the glass, 1 when it is out of
+    // reach.
+    let moving = moved.map { min(1, Float((ProcessInfo.processInfo.systemUptime - $0) / moveSeconds)) }
+    if moving == 1 { moved = nil }
+    let gap = magnet ? 1 - (moving ?? 1) : moving ?? 1
+    let lift = 1 + 8 * gap * gap
+    let held = magnet || moved != nil
     if held { magnetize(at: magnetAt, radius: magnetRadius * diagonal * lift, lift: lift) }
     var field = Field(
       size: SIMD2(Float(size.width), Float(size.height)),

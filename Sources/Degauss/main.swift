@@ -5,8 +5,8 @@ import ScreenCaptureKit
 import ServiceManagement
 
 // A menu bar app. Opening it, opening it again, its menu and Control-Option-
-// Shift-Command-D all press the degauss button. Its menu also turns the cursor
-// into a magnet.
+// Shift-Command-D all press the degauss button. Its menu and Control-Option-
+// Shift-Command-M turn the cursor into a magnet.
 
 private let icon = """
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -19,8 +19,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let coil = NSMenuItem(title: "", action: nil, keyEquivalent: "")
   private let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
-  private let magnet = NSMenuItem(title: "Magnet Cursor", action: #selector(toggleMagnet), keyEquivalent: "")
-  private var hotKey: EventHotKeyRef?
+  private let magnet = NSMenuItem(title: "Magnet Cursor", action: #selector(toggleMagnet), keyEquivalent: "m")
+  private var hotKeys: [EventHotKeyRef?] = []
   private var busy = false
   private var tubes: [Tube] = []
   private var lit: Task<Void, Error>?
@@ -38,6 +38,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
     button.keyEquivalentModifierMask = [.control, .option, .shift, .command]
     menu.addItem(button)
     menu.addItem(coil)
+    magnet.keyEquivalentModifierMask = [.control, .option, .shift, .command]
     menu.addItem(magnet)
     menu.addItem(.separator())
     menu.addItem(login)
@@ -47,26 +48,33 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
     var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
     InstallEventHandler(
       GetApplicationEventTarget(),
-      { _, _, app in
-        Unmanaged<App>.fromOpaque(app!).takeUnretainedValue().press()
+      { _, event, app in
+        var key = EventHotKeyID()
+        GetEventParameter(
+          event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+          MemoryLayout<EventHotKeyID>.size, nil, &key)
+        let app = Unmanaged<App>.fromOpaque(app!).takeUnretainedValue()
+        if key.id == 2 { app.toggleMagnet() } else { app.press() }
         return noErr
       }, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), nil)
-    registerHotKey()
+    registerHotKeys()
     DistributedNotificationCenter.default().addObserver(
-      self, selector: #selector(registerHotKey),
+      self, selector: #selector(registerHotKeys),
       name: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil)
 
     press()
   }
 
-  // Hot keys name a key, not a letter, so this finds the key that types "d"
-  // in the current layout, such as H on a QWERTY keyboard set to Dvorak.
-  @objc private func registerHotKey() {
-    var code = UInt32(kVK_ANSI_D)
+  // Hot keys name a key, not a letter, so this finds the keys that type "d"
+  // and "m" in the current layout, such as H for "d" on a QWERTY keyboard set
+  // to Dvorak.
+  @objc private func registerHotKeys() {
     let source = TISCopyCurrentKeyboardLayoutInputSource().takeRetainedValue()
-    if let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) {
-      let layout = CFDataGetBytePtr(Unmanaged<CFData>.fromOpaque(data).takeUnretainedValue())!
-      code = (0..<128).first { key in
+    let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+    let layout = data.map { CFDataGetBytePtr(Unmanaged<CFData>.fromOpaque($0).takeUnretainedValue())! }
+    func key(typing letter: Unicode.Scalar, else fallback: Int) -> UInt32 {
+      guard let layout else { return UInt32(fallback) }
+      return (0..<128).first { key in
         var dead: UInt32 = 0
         var length = 0
         var typed = [UniChar](repeating: 0, count: 4)
@@ -74,13 +82,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
           UnsafeRawPointer(layout).assumingMemoryBound(to: UCKeyboardLayout.self), UInt16(key),
           UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysBit),
           &dead, typed.count, &length, &typed)
-        return length == 1 && typed[0] == UniChar(("d" as Unicode.Scalar).value)
-      } ?? code
+        return length == 1 && typed[0] == UniChar(letter.value)
+      }.map(UInt32.init) ?? UInt32(fallback)
     }
-    if let hotKey { UnregisterEventHotKey(hotKey) }
-    RegisterEventHotKey(
-      code, UInt32(controlKey | optionKey | shiftKey | cmdKey),
-      EventHotKeyID(signature: OSType(0x4447_5353), id: 1), GetApplicationEventTarget(), 0, &hotKey)
+    for hotKey in hotKeys { UnregisterEventHotKey(hotKey) }
+    hotKeys = [key(typing: "d", else: kVK_ANSI_D), key(typing: "m", else: kVK_ANSI_M)].enumerated().map { id, code in
+      var hotKey: EventHotKeyRef?
+      RegisterEventHotKey(
+        code, UInt32(controlKey | optionKey | shiftKey | cmdKey),
+        EventHotKeyID(signature: OSType(0x4447_5353), id: UInt32(id + 1)), GetApplicationEventTarget(), 0, &hotKey)
+      return hotKey
+    }
   }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -135,7 +147,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
     }
   }
 
-  @objc private func toggleMagnet() {
+  @objc func toggleMagnet() {
     magnet.state = magnet.state == .on ? .off : .on
     Task { @MainActor in
       if magnet.state == .on {
@@ -145,7 +157,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, SCRecordingOut
         }
       }
       for tube in tubes { tube.magnet = magnet.state == .on }
-      if magnet.state == .off { try? await Task.sleep(for: .seconds(pullSeconds)) }
+      if magnet.state == .off { try? await Task.sleep(for: .seconds(moveSeconds)) }
       darkenIfIdle()
     }
   }

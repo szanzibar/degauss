@@ -25,7 +25,7 @@ Degauss lives in the menu bar. Any of these press the button:
 - Open Degauss again from Spotlight, Launchpad or Finder.
 - Degauss in its menu bar menu.
 
-Magnet Cursor in the menu turns the cursor into a magnet held to the glass. The picture twists into rainbow rings around it, and wherever it passes it magnetizes the tube. Turning the magnet off pulls it away from the glass, so its rings widen and fade. The blotches it left stay until you degauss.
+Magnet Cursor in the menu, or Control-Option-Shift-Command-M, turns the cursor into a magnet brought to the glass. The picture twists into rainbow rings around it, and wherever it passes it magnetizes the tube. Turning the magnet off pulls it away from the glass, so its rings widen and fade. The blotches it left stay until you degauss.
 
 The menu shows how warm the coil is and can open Degauss at login. With Reduce Motion on, you only hear it. Protected video such as Netflix shows black while it runs.
 
